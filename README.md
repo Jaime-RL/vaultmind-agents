@@ -2,7 +2,7 @@
 
 Multi-agent research copilot that grows your Obsidian vault, routing each task between small and large LLMs to cut cost.
 
-**In short:** VaultMind is a multi-agent system (Explorer, Researcher, Writer and Reviewer agents) that finds gaps in an Obsidian vault and proposes new linked notes, backed by arXiv papers, for you to approve. Its SmartRoute router sends each LLM call to a small model (gpt-oss-20b) or a large one (gpt-oss-120b) on Groq and escalates when needed, making it 13–28 % cheaper than using only the large model, with the same accuracy in our evals. **Live demo:** <https://vaultmind-xymm.onrender.com> · **Video:** [LinkedIn post](https://www.linkedin.com/feed/update/urn:li:activity:7531342149246857216/)
+**In short:** VaultMind is a multi-agent system (Explorer, Researcher, Writer and Reviewer agents) that finds gaps in an Obsidian vault and proposes new linked notes, backed by arXiv papers, for you to approve. Its SmartRoute router sends each LLM call to a small model (gpt-oss-20b) or a large one (gpt-oss-120b) on Groq and escalates when needed, In 5 eval runs it cost 10 % less on average than always using the large model (between 0 % and 16 % depending on the run) while solving as many cases or more; in real research runs the app estimates 26–31 % savings. **Live demo:** <https://vaultmind-xymm.onrender.com> · **Video:** [LinkedIn post](https://www.linkedin.com/feed/update/urn:li:activity:7531342149246857216/)
 
 ![Demo de VaultMind: se lanza un tema de ejemplo, los agentes investigan, el marcador de SmartRoute cuenta el ahorro, se abre una nota con su insignia de confianza y se pregunta a la bóveda](docs/demo.gif)
 
@@ -143,28 +143,50 @@ El registro completo está en [`docs/ai-log.md`](docs/ai-log.md).
 
 ### SmartRoute con datos reales
 
-Evals con 16 casos fijos (`backend/evals/cases.py`), lanzadas desde GitHub Actions (**Actions → Evals → Run workflow**) con el plan gratuito de Groq: SLM = `openai/gpt-oss-20b`, modelo grande = `openai/gpt-oss-120b`.
+Evals con 16 casos fijos (`backend/evals/cases.py`), lanzadas desde GitHub Actions (**Actions → Evals → Run workflow**, `mode = routing`) con el plan gratuito de Groq: SLM = `openai/gpt-oss-20b`, modelo grande = `openai/gpt-oss-120b`. Los modelos no son deterministas, así que se lanzaron **5 veces seguidas sobre el mismo commit** (`527e2b0`, 29-11-2026):
 
-| | Solo modelo grande | SmartRoute |
-| --- | --- | --- |
-| Casos resueltos | 15/16 | 15/16 |
-| Coste total (USD) | 0.00356 | 0.00310 |
-| Resueltos por el SLM sin escalar | — | 8 |
+| Ejecución | Ahorro | Resueltos SmartRoute | Resueltos solo grande | Escaladas | Coste SmartRoute (USD) | Coste solo grande (USD) |
+| --- | --- | --- | --- | --- | --- | --- |
+| #6 | 16 % | 14/16 | 14/16 | 1 | 0.00449 | 0.00535 |
+| #7 | 16 % | 15/16 | 14/16 | 1 | 0.00390 | 0.00462 |
+| #8 | 0 % | 14/16 | 13/16 | 1 | 0.00429 | 0.00428 |
+| #9 | 2 % | 14/16 | 14/16 | 1 | 0.00446 | 0.00454 |
+| #10 | 14 % | 15/16 | 15/16 | 1 | 0.00422 | 0.00489 |
+| **Media ± desv. típica (n = 5)** | **9,6 ± 7,9 %** | **90,0 ± 3,4 %** | **87,5 ± 4,4 %** | **1 ± 0** | **0.00427 ± 0.00024** | **0.00474 ± 0.00041** |
 
-**Mismo acierto con un 13 % menos de coste.** El ahorro es modesto porque en Groq el modelo grande solo cuesta el doble que el pequeño; con precios como los de OpenRouter (Qwen 7B frente a 72B, unas 3 veces más caro) la diferencia crece.
+**SmartRoute resuelve tantos casos o más que el modelo grande, con un 10 % menos de coste de media.** El ahorro varía mucho entre ejecuciones (de 0 % a 16 %) porque depende de qué casos falle cada modelo en esa ejecución. Además es modesto porque en Groq el modelo grande solo cuesta el doble que el pequeño; con precios como los de OpenRouter (Qwen 7B frente a 72B, unas 3 veces más caro) la diferencia crece.
 
-| Tarea | Política | Acierto SLM | Acierto grande |
-| --- | --- | --- | --- |
-| `find_gaps` | large | 60 % / 100 % | 100 % |
-| `summarize_paper` | slm | 100 % | 100 % |
-| `write_note` | large | 100 % | 67 % |
-| `verify_claims` | slm | 100 % | 100 % |
+Acierto medio por tarea en esas 5 ejecuciones:
+
+| Tarea | Casos | Política | Acierto SLM | Acierto grande |
+| --- | --- | --- | --- | --- |
+| `find_gaps` | 5 | large | 92 % | 88 % |
+| `summarize_paper` | 4 | slm | 100 % | 90 % |
+| `write_note` | 3 | large | 93 % | 93 % |
+| `verify_claims` | 4 | slm | 75 % | 80 % |
+
+Con tan pocos casos por tarea, un solo fallo mueve el acierto 20–33 puntos: las diferencias entre modelos de esta tabla no son concluyentes. Lo que sí se repite en las 5 ejecuciones es el fallo de `verify_claims` en el caso `reviewer-clean`: el Revisor marca como dudosa una nota correcta (falso positivo), con los dos modelos.
 
 **Lo que cambiaron las evals:**
 
 - **El Explorador pasó al modelo grande.** En la primera ejecución el SLM solo acertó el 60 % de `find_gaps`, añadiendo lagunas sin relación (lo mismo que se había visto en la URL pública). En la segunda acertó el 100 %: con 5 casos hay mucha varianza. Se quedó en el grande porque ese error no lo detecta ningún validador (el JSON es correcto), así que SmartRoute nunca escalaría, y la llamada cuesta unos 0,0001 $ más.
 - **Un enlace roto que no se veía:** el modelo grande escribió `[[Fine‑tuning]]` con un guion tipográfico (U+2011) y no enlazaba con la nota `Fine-tuning`. El Redactor ahora normaliza los guiones dentro de los enlaces.
 - **Un test de las evals estaba mal:** exigía 2 enlaces por nota cuando el prompt pide no forzarlos.
+
+**En investigaciones reales.** Tres investigaciones lanzadas desde la app con la bóveda de demo:
+
+| Tema | Notas | Llamadas SLM / grande | Coste | Ahorro estimado | Escaladas | Afirmaciones respaldadas (1.ª versión → final) | Duración |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Diferencias entre LoRA y QLoRA | 2 | 8 / 5 | $0.0032 | 26 % | 0 | 8/10 → 9/10 | 21 s |
+| Prevenir alucinaciones en LLMs | 3 | 12 / 5 | $0.0035 | 31 % | 0 | 14/15 → 15/15 | 66 s |
+| Técnicas de optimización de inferencia | 3 | 12 / 6 | $0.0046 | 29 % | 0 | 18/20 → 20/20 | 79 s |
+
+El ahorro aquí es mayor que en las evals porque la mayoría de llamadas de una investigación son `summarize_paper` y `verify_claims`, que van al SLM. Pero **no es comparable**: en las evals el modelo grande se ejecuta de verdad, mientras que la app lo estima (`SmartRoute.baseline_cost`: los tokens de cada llamada al precio del modelo grande).
+
+Estas ejecuciones también muestran dos límites:
+
+- **El Explorador aún añade lagunas poco relacionadas:** «Function calling en SLMs» y «Evaluación de agentes» para las alucinaciones, o «LoRA» (una técnica de fine-tuning) para la optimización de inferencia. Es el mismo fallo que miden las evals de `find_gaps`.
+- **Una corrección puede introducir otra afirmación sin respaldo:** la nota «LoRA» quitó la frase dudosa, pero la nueva versión tenía otra; como el Redactor solo corrige una vez, se propuso con 4/5 (la insignia lo indica).
 
 ### Calidad de las notas: evaluación de punta a punta
 
@@ -183,5 +205,21 @@ Lo que destapó la primera ejecución y cómo se corrigió:
 | Investigación detenida | El límite diario de tokens de Groq del modelo grande (429) paraba todo | SmartRoute usa el modelo pequeño como respaldo cuando el grande no está disponible |
 
 Con el Revisor más estricto, las puntuaciones bajaron (por ejemplo, 2/5 o 0/5 en notas de clima). Las notas no empeoraron: el Revisor ya no da por buenas afirmaciones que las fuentes no dicen. Sigue habiendo un límite claro: VaultMind solo busca en arXiv, así que con temas como una empresa concreta o datos en tiempo real la nota es genérica.
+
+Ejecución con todos los arreglos (`main`, 29-11-2026, 9 min): los 9 temas terminaron sin errores 429, con 11 notas y $0.0216 en total.
+
+| Tema | Notas | Revisión (respaldadas/afirmaciones) | Coste |
+| --- | --- | --- | --- |
+| Mixture of Experts | 1 | 4/5 | $0.0016 |
+| Interpolación de datos meteorológicos | 2 | 4/5 · Reanálisis 0/8 | $0.0060 |
+| Speculative decoding | 1 | 4/5 | $0.0016 |
+| Agentes con tool calling | 2 | 4/5 · Function calling en SLMs 4/5 | $0.0036 |
+| Raft | 1 | 4/5 | $0.0017 |
+| SLAM en robótica | 1 | 4/5 | $0.0018 |
+| Q-learning | 1 | 0/7 | $0.0024 |
+| Criptografía de curva elíptica | 1 | 5/5 | $0.0015 |
+| Previsión de bolsa | 1 | 4/5 | $0.0014 |
+
+Las dos notas con 0 afirmaciones respaldadas (Reanálisis y Q-learning) son las que hay que mirar: o las fuentes que encontró el Investigador no tratan el tema, o el Revisor es demasiado estricto con ellas.
 
 **Próximos pasos:** ver el backlog de la sección 2.
